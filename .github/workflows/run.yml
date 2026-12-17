@@ -65,18 +65,20 @@ jobs:
             } catch { Write-Host ("shot fail: " + $_) }
           }
 
-          $psi = New-Object System.Diagnostics.ProcessStartInfo
-          $psi.FileName = (Join-Path (Get-Location).Path 'main.exe')
-          $psi.WorkingDirectory = (Get-Location).Path
-          $psi.UseShellExecute = $false
-          $p = [System.Diagnostics.Process]::Start($psi)
+          $wd = (Get-Location).Path
+          $c = Start-Process -FilePath "cmd.exe" -ArgumentList '/c','main.exe > out.log 2>&1' -WorkingDirectory $wd -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 3
+          $p = Get-Process main -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($null -eq $p) { Write-Host "main.exe not started"; $p = $c }
           Write-Host ("pid=" + $p.Id)
 
           for ($i = 1; $i -le 14; $i++) {
             Start-Sleep -Seconds 15
-            $alive = -not $p.HasExited
+            $mm = Get-Process main -ErrorAction SilentlyContinue | Select-Object -First 1
+            $alive = ($null -ne $mm)
             $title = ''
-            try { $p.Refresh(); $title = $p.MainWindowTitle } catch {}
+            try { if ($alive) { $mm.Refresh(); $title = $mm.MainWindowTitle } } catch {}
+            if ($alive) { $p = $mm }
             Write-Host ("t=" + ($i * 15) + "s alive=" + $alive + " title=[" + $title + "]")
             try {
               $wins = [WinEnum]::List() | Where-Object { $_ -like ($p.Id.ToString() + "|*") }
@@ -89,10 +91,13 @@ jobs:
               break
             }
           }
-          if (-not $p.HasExited) { try { $p.Kill() } catch {} }
+          $mm = Get-Process main -ErrorAction SilentlyContinue
+          if ($mm) { try { $mm | Stop-Process -Force } catch {} }
           if (Test-Path zklog.txt) { Copy-Item zklog.txt zklog_final.txt -Force }
           Write-Host "===== ZKLOG ====="
           if (Test-Path zklog.txt) { Get-Content zklog.txt -Tail 200 }
+          Write-Host "===== STDOUT ====="
+          if (Test-Path out.log) { Get-Content out.log -Tail 120 }
           Write-Host "===== CONFIG ====="
           Get-Content config\config.ini
 
@@ -103,5 +108,6 @@ jobs:
           path: |
             *.png
             zklog*.txt
+            out.log
             config/config.ini
           if-no-files-found: warn
