@@ -1,0 +1,134 @@
+name: orig-control
+
+on:
+  workflow_dispatch:
+
+jobs:
+  orig:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: assemble-original
+        shell: pwsh
+        run: |
+          cmd /c "copy /b parts_orig\main.exe.000+parts_orig\main.exe.001 main.exe"
+          Copy-Item config_orig.ini config\config.ini -Force
+          Write-Host ("size=" + (Get-Item main.exe).Length)
+          Get-Content config\config.ini
+
+      - name: run-and-click
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -AssemblyName UIAutomationClient
+          Add-Type -AssemblyName UIAutomationTypes
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Text;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          public class U {
+            public delegate bool EnumProc(IntPtr h, IntPtr l);
+            [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+            [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, IntPtr e);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+            public static List<string> List() {
+              var res = new List<string>();
+              EnumWindows((h, l) => {
+                var sb = new StringBuilder(512);
+                GetWindowTextW(h, sb, 512);
+                if (sb.Length > 0) { uint pid; GetWindowThreadProcessId(h, out pid);
+                  res.Add(pid + "|" + (IsWindowVisible(h) ? "vis" : "hid") + "|" + sb.ToString()); }
+                return true; }, IntPtr.Zero);
+              return res; }
+          }
+          "@
+          function Shot($n) {
+            try {
+              $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+              $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+              $g = [System.Drawing.Graphics]::FromImage($bmp)
+              $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+              $bmp.Save((Join-Path (Get-Location) $n), [System.Drawing.Imaging.ImageFormat]::Png)
+              $g.Dispose(); $bmp.Dispose()
+            } catch { Write-Host ("shot fail: " + $_) }
+          }
+          function ClickAt($x, $y) {
+            [U]::SetCursorPos([int]$x, [int]$y) | Out-Null
+            Start-Sleep -Milliseconds 300
+            [U]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 80
+            [U]::mouse_event(0x0004, 0, 0, 0, [IntPtr]::Zero)
+            Write-Host ("clicked at " + $x + "," + $y)
+          }
+
+          $wd = (Get-Location).Path
+          $c = Start-Process -FilePath "cmd.exe" -ArgumentList '/c','main.exe > out.log 2>&1' -WorkingDirectory $wd -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 15
+          $p = Get-Process main -ErrorAction SilentlyContinue | Select-Object -First 1
+          Write-Host ("pid=" + $p.Id)
+          Shot "orig_before.png"
+          $hwnd = [U]::FindWindow($null, "TG助手 v3.3.2 ")
+          Write-Host ("hwnd=" + $hwnd)
+          if ($hwnd -ne [IntPtr]::Zero) { [U]::SetForegroundWindow($hwnd) | Out-Null; Start-Sleep -Seconds 1 }
+
+          $clicked = $false
+          try {
+            $root = [System.Windows.Automation.AutomationElement]::RootElement
+            $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, "登录")
+            $el = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+            if ($null -ne $el) {
+              $r = $el.Current.BoundingRectangle
+              Write-Host ("uia button rect: " + $r.X + "," + $r.Y + " " + $r.Width + "x" + $r.Height)
+              ClickAt ($r.X + $r.Width / 2) ($r.Y + $r.Height / 2)
+              $clicked = $true
+            } else { Write-Host "uia: button not found" }
+          } catch { Write-Host ("uia fail: " + $_) }
+
+          if (-not $clicked) {
+            $r = New-Object U+RECT
+            if ([U]::GetWindowRect($hwnd, [ref]$r)) {
+              $x = ($r.Left + $r.Right) / 2
+              $y = $r.Top + ($r.Bottom - $r.Top) * 0.62
+              Write-Host ("fallback rect " + $r.Left + "," + $r.Top + "," + $r.Right + "," + $r.Bottom)
+              ClickAt $x $y
+            }
+          }
+
+          for ($i = 1; $i -le 10; $i++) {
+            Start-Sleep -Seconds 12
+            $mm = Get-Process main -ErrorAction SilentlyContinue | Select-Object -First 1
+            $alive = ($null -ne $mm)
+            Write-Host ("t=" + ($i * 12) + "s alive=" + $alive)
+            try {
+              $wins = [U]::List() | Where-Object { $_ -like ($p.Id.ToString() + "|*") }
+              foreach ($w in $wins) { Write-Host ("  window: " + $w) }
+            } catch {}
+            Shot ("orig_" + $i + ".png")
+          }
+          Get-Process main -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "===== STDOUT ====="
+          if (Test-Path out.log) { Get-Content out.log -Tail 80 }
+          Write-Host "===== CONFIG ====="
+          Get-Content config\config.ini
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: orig-result
+          path: |
+            orig_*.png
+            out.log
+            config/config.ini
+          if-no-files-found: warn
