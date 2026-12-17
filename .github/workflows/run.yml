@@ -1,0 +1,107 @@
+name: tg-login-test
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  run:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: assemble-exe
+        shell: pwsh
+        run: |
+          cmd /c "copy /b parts\main.exe.000+parts\main.exe.001 main.exe"
+          Write-Host ("size=" + (Get-Item main.exe).Length)
+          Write-Host ("card=" + (Get-Content card.txt))
+          Get-Content config\config.ini
+
+      - name: run-app-and-capture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          $src = @"
+          using System;
+          using System.Text;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          public class WinEnum {
+            public delegate bool EnumProc(IntPtr h, IntPtr l);
+            [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+            [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+            public static List<string> List() {
+              var r = new List<string>();
+              EnumWindows((h, l) => {
+                var sb = new StringBuilder(512);
+                GetWindowTextW(h, sb, 512);
+                if (sb.Length > 0) {
+                  uint pid; GetWindowThreadProcessId(h, out pid);
+                  r.Add(string.Format("{0}|{1}|{2}", pid, IsWindowVisible(h) ? "vis" : "hid", sb.ToString()));
+                }
+                return true;
+              }, IntPtr.Zero);
+              return r;
+            }
+          }
+          "@
+          Add-Type -TypeDefinition $src -ReferencedAssemblies System.Runtime,System.Collections 2>$null
+          Add-Type -TypeDefinition $src 2>$null
+
+          function Shot($n) {
+            try {
+              $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+              $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+              $g = [System.Drawing.Graphics]::FromImage($bmp)
+              $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+              $bmp.Save((Join-Path (Get-Location) $n), [System.Drawing.Imaging.ImageFormat]::Png)
+              $g.Dispose(); $bmp.Dispose()
+            } catch { Write-Host ("shot fail: " + $_) }
+          }
+
+          $psi = New-Object System.Diagnostics.ProcessStartInfo
+          $psi.FileName = (Join-Path (Get-Location).Path 'main.exe')
+          $psi.WorkingDirectory = (Get-Location).Path
+          $psi.UseShellExecute = $false
+          $p = [System.Diagnostics.Process]::Start($psi)
+          Write-Host ("pid=" + $p.Id)
+
+          for ($i = 1; $i -le 14; $i++) {
+            Start-Sleep -Seconds 15
+            $alive = -not $p.HasExited
+            $title = ''
+            try { $p.Refresh(); $title = $p.MainWindowTitle } catch {}
+            Write-Host ("t=" + ($i * 15) + "s alive=" + $alive + " title=[" + $title + "]")
+            try {
+              $wins = [WinEnum]::List() | Where-Object { $_ -like ($p.Id.ToString() + "|*") }
+              foreach ($w in $wins) { Write-Host ("  window: " + $w) }
+            } catch { Write-Host ("enum fail: " + $_) }
+            Shot ("shot_" + $i + ".png")
+            if (Test-Path zklog.txt) { Copy-Item zklog.txt ("zklog_t" + $i + ".txt") -Force }
+            if (-not $alive) {
+              Write-Host ("process exited code=" + $p.ExitCode)
+              break
+            }
+          }
+          if (-not $p.HasExited) { try { $p.Kill() } catch {} }
+          if (Test-Path zklog.txt) { Copy-Item zklog.txt zklog_final.txt -Force }
+          Write-Host "===== ZKLOG ====="
+          if (Test-Path zklog.txt) { Get-Content zklog.txt -Tail 200 }
+          Write-Host "===== CONFIG ====="
+          Get-Content config\config.ini
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result
+          path: |
+            *.png
+            zklog*.txt
+            config/config.ini
+          if-no-files-found: warn
