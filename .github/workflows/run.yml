@@ -72,7 +72,7 @@ jobs:
           if ($null -eq $p) { Write-Host "main.exe not started"; $p = $c }
           Write-Host ("pid=" + $p.Id)
 
-          for ($i = 1; $i -le 8; $i++) {
+          for ($i = 1; $i -le 11; $i++) {
             Start-Sleep -Seconds 15
             $mm = Get-Process main -ErrorAction SilentlyContinue | Select-Object -First 1
             $alive = ($null -ne $mm)
@@ -120,6 +120,7 @@ jobs:
           path: |
             *.png
             zklog*.txt
+            zkstacks*.txt
             out.log
             config/config.ini
           if-no-files-found: warn
