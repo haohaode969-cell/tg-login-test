@@ -72,7 +72,7 @@ jobs:
           if ($null -eq $p) { Write-Host "main.exe not started"; $p = $c }
           Write-Host ("pid=" + $p.Id)
 
-          for ($i = 1; $i -le 14; $i++) {
+          for ($i = 1; $i -le 8; $i++) {
             Start-Sleep -Seconds 15
             $mm = Get-Process main -ErrorAction SilentlyContinue | Select-Object -First 1
             $alive = ($null -ne $mm)
@@ -90,6 +90,18 @@ jobs:
               Write-Host ("process exited code=" + $p.ExitCode)
               break
             }
+          }
+          Write-Host "===== PYSPY ====="
+          $mm = Get-Process main -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($mm) {
+            python -m pip install --quiet py-spy 2>&1 | Out-Null
+            foreach ($d in 1..2) {
+              Write-Host ("--- dump " + $d + " ---")
+              python -m py_spy dump --pid $mm.Id 2>&1 | Out-String | Write-Host
+              Start-Sleep -Seconds 5
+            }
+            Write-Host "--- dump native ---"
+            python -m py_spy dump --pid $mm.Id --native 2>&1 | Out-String | Write-Host
           }
           $mm = Get-Process main -ErrorAction SilentlyContinue
           if ($mm) { try { $mm | Stop-Process -Force } catch {} }
